@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Personal CRM</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+
+<style>
+body{margin:0;font-family:Inter,Arial;background:#f8fafc}
+.app{display:flex;height:100vh}
+.sidebar{width:190px;background:#0f172a;color:#fff;padding:14px}
+.sidebar button{width:100%;margin-top:8px;padding:8px;border:0;border-radius:8px;background:#1e293b;color:#fff;cursor:pointer}
+.main{flex:1;padding:14px;overflow:auto}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+button,input,select{padding:6px 10px;font-size:13px;border-radius:8px;border:1px solid #cbd5e1}
+table{width:100%;border-collapse:separate;border-spacing:0 6px;font-size:13px}
+th{text-align:left;color:#334155}
+td{background:#fff;padding:6px 10px;border-radius:8px;white-space:nowrap}
+tr:hover td{background:#f1f5f9}
+.badge{padding:2px 6px;border-radius:6px;font-size:12px}
+.ok{background:#dcfce7;color:#166534}
+.dup{background:#fef3c7;color:#92400e}
+.empty{background:#e5e7eb}
+.modal{position:fixed;inset:0;background:#0006;display:none;align-items:center;justify-content:center}
+.modal-content{background:#fff;padding:16px;border-radius:12px;width:650px;max-height:80vh;overflow:auto}
+.modal h3{margin-top:0}
+</style>
+</head>
+
+<body>
+
+<div class="app">
+  <div class="sidebar">
+    <h3>CRM</h3>
+    <button>Dashboard</button>
+    <button>Contacts</button>
+  </div>
+
+  <div class="main">
+    <div class="toolbar">
+      <button onclick="openAddChoice()">+ Add Contact</button>
+      <input placeholder="Find..." oninput="search=this.value;render()" />
+      <button onclick="exportCSV(filtered)">Export Filtered</button>
+      <button onclick="exportCSV(getSelected())">Export Selected</button>
+      <button onclick="openReplace()">Find & Replace</button>
+    </div>
+
+    <table>
+      <thead id="thead"></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- ADD OPTION MODAL -->
+<div class="modal" id="addChoice">
+  <div class="modal-content">
+    <h3>Add Contact</h3>
+    <button onclick="openForm()">➕ Add Manually</button>
+    <button onclick="importCSV()">📥 Upload CSV</button>
+    <br><br>
+    <button onclick="closeModal('addChoice')">Cancel</button>
+  </div>
+</div>
+
+<!-- ADD / EDIT FORM -->
+<div class="modal" id="formModal">
+  <div class="modal-content">
+    <h3 id="formTitle"></h3>
+    <div id="formFields"></div>
+    <button onclick="saveContact()">Save</button>
+    <button onclick="addCustomField()">➕ Add Custom Field</button>
+    <button onclick="closeModal('formModal')">Cancel</button>
+  </div>
+</div>
+
+<!-- DUPLICATE POPUP -->
+<div class="modal" id="dupModal">
+  <div class="modal-content">
+    <h3>Duplicate Emails Found</h3>
+    <div id="dupInfo"></div>
+    <button onclick="confirmImport()">Import Only Unique</button>
+    <button onclick="closeModal('dupModal')">Cancel</button>
+  </div>
+</div>
+
+<!-- FIREBASE -->
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+
+<script>
+/* ---------- FIREBASE CONFIG ---------- */
+firebase.initializeApp({
+  apiKey: "AIzaSyAIYofdFby3QAHpCpUUko-5TYt39qNMlYY",
+  authDomain: "personal-crm-23fb6.firebaseapp.com",
+  projectId: "personal-crm-23fb6",
+  storageBucket: "personal-crm-23fb6.appspot.com",
+  messagingSenderId: "875266432828",
+  appId: "1:875266432828:web:f182df2f07e0401bd60839"
+});
+firebase.auth().signInAnonymously();
+
+const db = firebase.firestore();
+const workspace="default";
+
+/* ---------- DATA ---------- */
+let contacts=[],customFields=[],editId=null,search="",selected={},filtered=[];
+let importRows=[],dupEmails=[];
+
+const BASE_FIELDS=[
+"Industry","First Name","Last Name","Job Title","Company Name","Person Email",
+"Corporate Phone","Direct Number","Person Linkedin Url","Person City","Person State",
+"Person Country","Company Linkedin Url","Company City","Company State","Company Country"
+];
+
+/* ---------- REALTIME ---------- */
+db.collection("workspaces").doc(workspace).collection("contacts")
+.onSnapshot(s=>{
+  contacts=s.docs.map(d=>({id:d.id,...d.data()}));
+  collectCustomFields();
+  render();
+});
+
+/* ---------- UI HELPERS ---------- */
+function openAddChoice(){document.getElementById("addChoice").style.display="flex"}
+function closeModal(id){document.getElementById(id).style.display="none"}
+function openForm(data={}){
+  editId=data.id||null;
+  document.getElementById("formTitle").innerText=editId?"Edit Contact":"Add Contact";
+  const all=[...BASE_FIELDS,...customFields];
+  document.getElementById("formFields").innerHTML=
+    all.map(f=>`<input placeholder="${f}" id="f_${f}" value="${data[f]||""}">`).join("");
+  closeModal("addChoice");
+  document.getElementById("formModal").style.display="flex";
+}
+
+/* ---------- CUSTOM FIELDS ---------- */
+function collectCustomFields(){
+  const set=new Set();
+  contacts.forEach(c=>Object.keys(c).forEach(k=>{
+    if(!BASE_FIELDS.includes(k) && k!=="id") set.add(k);
+  }));
+  customFields=[...set];
+}
+function addCustomField(){
+  const name=prompt("Field name");
+  if(name && !customFields.includes(name)){
+    customFields.push(name);
+    openForm({});
+  }
+}
+
+/* ---------- SAVE ---------- */
+function saveContact(){
+  const obj={};
+  [...BASE_FIELDS,...customFields].forEach(f=>{
+    obj[f]=document.getElementById("f_"+f)?.value||"";
+  });
+  const email=obj["Person Email"]?.toLowerCase().trim();
+  if(email && contacts.some(c=>c["Person Email"]?.toLowerCase().trim()===email && c.id!==editId)){
+    alert("Duplicate email");return;
+  }
+  const ref=db.collection("workspaces").doc(workspace).collection("contacts");
+  editId?ref.doc(editId).update(obj):ref.add(obj);
+  closeModal("formModal");
+}
+
+/* ---------- CSV IMPORT ---------- */
+function importCSV(){
+  const i=document.createElement("input");
+  i.type="file";i.accept=".csv";
+  i.onchange=e=>{
+    const r=new FileReader();
+    r.onload=()=>{
+      const [h,...lines]=r.result.split("\n");
+      const headers=h.split(",").map(x=>x.trim());
+      importRows=lines.map(l=>{
+        const v=l.split(",");
+        const o={};headers.forEach((h,i)=>o[h]=v[i]);return o;
+      });
+      detectDup();
+    };
+    r.readAsText(e.target.files[0]);
+  };
+  i.click();
+}
+function detectDup(){
+  const existing=new Set(contacts.map(c=>c["Person Email"]?.toLowerCase().trim()));
+  dupEmails=[];
+  importRows.forEach(r=>{
+    const e=r["Person Email"]?.toLowerCase().trim();
+    if(existing.has(e)) dupEmails.push(e);
+  });
+  if(dupEmails.length){
+    document.getElementById("dupInfo").innerText=
+      `${dupEmails.length} duplicate emails found`;
+    document.getElementById("dupModal").style.display="flex";
+  }else confirmImport();
+}
+function confirmImport(){
+  const ref=db.collection("workspaces").doc(workspace).collection("contacts");
+  importRows.forEach(r=>{
+    const e=r["Person Email"]?.toLowerCase().trim();
+    if(!dupEmails.includes(e)) ref.add(r);
+  });
+  closeModal("dupModal");
+}
+
+/* ---------- RENDER ---------- */
+function render(){
+  const emailCount={};
+  contacts.forEach(c=>{
+    const e=c["Person Email"]?.toLowerCase().trim();
+    if(e) emailCount[e]=(emailCount[e]||0)+1;
+  });
+  filtered=contacts.filter(c=>Object.values(c)
+    .some(v=>String(v||"").toLowerCase().includes(search.toLowerCase()))
+  );
+  const cols=[...BASE_FIELDS,...customFields];
+  document.getElementById("thead").innerHTML=
+    `<tr>
+      <th></th><th>Duplicate</th>
+      ${cols.map(c=>`<th>${c}</th>`).join("")}
+    </tr>`;
+  document.getElementById("tbody").innerHTML=
+    filtered.slice(0,500).map(c=>{
+      const e=c["Person Email"]?.toLowerCase().trim();
+      const badge=!e?`<span class="badge empty">—</span>`:
+        emailCount[e]>1?`<span class="badge dup">Duplicate</span>`:
+        `<span class="badge ok">Unique</span>`;
+      return `<tr ondblclick='openForm(${JSON.stringify(c)})'>
+        <td><input type="checkbox" onchange="selected['${c.id}']=this.checked"></td>
+        <td>${badge}</td>
+        ${cols.map(f=>`<td>${c[f]||""}</td>`).join("")}
+      </tr>`;
+    }).join("");
+}
+
+/* ---------- EXPORT ---------- */
+function getSelected(){return filtered.filter(c=>selected[c.id])}
+function exportCSV(rows){
+  const cols=[...BASE_FIELDS,...customFields];
+  const csv=[cols.join(","),...rows.map(r=>cols.map(c=>`"${r[c]||""}"`).join(","))].join("\n");
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([csv]));
+  a.download="contacts.csv";a.click();
+}
+
+/* ---------- FIND & REPLACE ---------- */
+function openReplace(){
+  const f=prompt("Find text"); if(!f) return;
+  const r=prompt("Replace with"); if(r===null) return;
+  filtered.forEach(c=>{
+    const u={...c};
+    Object.keys(u).forEach(k=>{
+      if(typeof u[k]==="string") u[k]=u[k].replaceAll(f,r);
+    });
+    db.collection("workspaces").doc(workspace).collection("contacts").doc(c.id).update(u);
+  });
+}
+</script>
+
+</body>
+</html>
